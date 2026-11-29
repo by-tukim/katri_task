@@ -264,6 +264,21 @@
       background: #f8fafc; color: #334155; font-weight: 700; font-size: 12px;
       position: sticky; top: 0; z-index: 20; border-bottom: 2px solid #cbd5e1;
     }
+    th.sortable-th {
+      cursor: pointer; user-select: none; transition: background 0.15s;
+    }
+    th.sortable-th:hover {
+      background: #eff6ff; color: var(--primary);
+    }
+    .sort-icon {
+      display: inline-block; margin-left: 4px; font-size: 10px; color: #94a3b8; vertical-align: middle;
+    }
+    th.sortable-th.active-sort {
+      color: var(--primary); background: #eff6ff;
+    }
+    th.sortable-th.active-sort .sort-icon {
+      color: var(--primary-light); font-weight: 800;
+    }
     /* 모바일/PC 가로 스크롤 시 차명 고정 */
     th.sticky-col, td.sticky-col {
       position: sticky; left: 0; z-index: 10; background: #fff;
@@ -275,7 +290,7 @@
     tr:hover td { background: #f8fafc; }
     tr:hover td.sticky-col { background: #f1f5f9; }
 
-    /* 동그라미 토글 버튼 (하얀원 -> 파란색원 -> 빨간색원 순환) */
+    /* 동그라미 토글 버튼 */
     .circle-btn {
       width: 30px; height: 30px; border-radius: 50%;
       border: 2px solid #94a3b8; background: #fff; color: #64748b;
@@ -1020,7 +1035,7 @@
     }
   ];
 
-  // 용역수행실적 기본 예시 데이터 (DB 비어있을 때 로컬 확인용)
+  // 용역수행실적 기본 예시 데이터
   const SERVICE_INITIAL_DATA = [
     { id: "local_svc_1", seq: 1, year: "2026", serviceName: "자동차 창유리 안전기준 시험 용역", cost: 45000000, client: "현대자동차", startDate: "2026-03-01", endDate: "2026-11-30" },
     { id: "local_svc_2", seq: 2, year: "2026", serviceName: "좌석안전띠 내구성 및 동하중 시험 위탁용역", cost: 32000000, client: "현대모비스", startDate: "2026-04-15", endDate: "2026-10-31" },
@@ -1036,10 +1051,17 @@
     schedule: [],
     service: []
   };
+  let sortState = {
+    sigye: { key: '', dir: 'asc' },
+    glass: { key: '', dir: 'asc' },
+    belt: { key: '', dir: 'asc' },
+    service: { key: 'seq', dir: 'asc' }
+  };
   let selectedScheduleId = '';
   let isOfflineMode = false;
   let isScheduleFromSeed = false;
   let pendingScheduleSyncCount = 0;
+  let extraScheduleCols = {}; // 차량별 화면 전용 추가 시험일 열 수 (DB 미반영)
 
   function loadScheduleCache() {
     try {
@@ -1084,7 +1106,7 @@
   }
 
   // =========================================================================
-  // 모바일 두 손가락 핀치 줌 (모든 시트의 모든 테이블에 적용)
+  // 모바일 두 손가락 핀치 줌
   // =========================================================================
   let tableZoomScale = 1.0;
   const MIN_TABLE_ZOOM = 0.5;
@@ -1269,6 +1291,49 @@
       .replace(/"/g, '&quot;');
   }
 
+  window.toggleSort = function(tab, key) {
+    if (!sortState[tab]) return;
+    if (sortState[tab].key === key) {
+      sortState[tab].dir = sortState[tab].dir === 'asc' ? 'desc' : 'asc';
+    } else {
+      sortState[tab].key = key;
+      sortState[tab].dir = 'asc';
+    }
+    renderTable();
+  };
+
+  function renderSortTh(tab, key, label, extraClass = '', extraStyle = '') {
+    const st = sortState[tab] || { key: '', dir: 'asc' };
+    const isActive = st.key === key;
+    const icon = isActive ? (st.dir === 'asc' ? '▲' : '▼') : '⇅';
+    const cls = `sortable-th ${isActive ? 'active-sort' : ''} ${extraClass}`.trim();
+    const styleAttr = extraStyle ? ` style="${extraStyle}"` : '';
+    return `<th class="${cls}"${styleAttr} onclick="toggleSort('${tab}', '${key}')" title="클릭하여 오름차순/내림차순 정렬">${escapeHtml(label)}<span class="sort-icon">${icon}</span></th>`;
+  }
+
+  function applySortList(list, tab, getSortValue, numericKeys = []) {
+    const st = sortState[tab];
+    if (!st || !st.key) return list;
+    const { key, dir } = st;
+    const mult = dir === 'asc' ? 1 : -1;
+    const isNumeric = numericKeys.includes(key);
+
+    return [...list].sort((a, b) => {
+      const va = getSortValue(a, key);
+      const vb = getSortValue(b, key);
+      const emptyA = va === null || va === undefined || va === '';
+      const emptyB = vb === null || vb === undefined || vb === '';
+      if (emptyA && emptyB) return 0;
+      if (emptyA) return 1;
+      if (emptyB) return -1;
+
+      if (isNumeric) {
+        return (Number(va) - Number(vb)) * mult;
+      }
+      return String(va).localeCompare(String(vb), 'ko', { numeric: true }) * mult;
+    });
+  }
+
   function formatNumber(num) {
     const n = Number(num) || 0;
     return n.toLocaleString('ko-KR');
@@ -1293,7 +1358,7 @@
   }
 
   // =========================================================================
-  // Firestore 실시간 동기화 (기존 컬렉션 완전 보존 + 용역수행실적 컬렉션 추가)
+  // Firestore 실시간 동기화
   // =========================================================================
   function setSyncStatus(online, text) {
     const dot = document.getElementById('syncDot');
@@ -1365,7 +1430,6 @@
               state.schedule = merged;
               saveScheduleCache(merged);
 
-              // 이전 새로고침으로 미처 DB에 올라가지 못한 로컬 수정본이 있으면 자동 재동기화
               if (unsyncedVehicles.length > 0 && pendingScheduleSyncCount === 0) {
                 unsyncedVehicles.forEach(v => persistScheduleVehicle(v, true));
               }
@@ -1405,7 +1469,6 @@
       );
     });
 
-    // 용역수행실적 전용 실시간 리스너 (기존 탭 데이터와 완전히 독립)
     onSnapshot(
       collection(db, 'records_service'),
       (snapshot) => {
@@ -1476,11 +1539,9 @@
       btn.classList.toggle('active', btn.dataset.tab === tab);
     });
 
-    // 요약 영역 표시 전환
     document.getElementById('summaryBar').style.display = tab === 'service' ? 'none' : 'grid';
     document.getElementById('serviceSummaryWrap').style.display = tab === 'service' ? 'block' : 'none';
 
-    // 탭별 전용 필터 및 버튼 표시 제어
     document.getElementById('sigyeStatusFilter').style.display = tab === 'sigye' ? '' : 'none';
     document.getElementById('glassBreakFilter').style.display = tab === 'glass' ? '' : 'none';
     document.getElementById('glassHeadFilter').style.display = tab === 'glass' ? '' : 'none';
@@ -1540,13 +1601,121 @@
   }
   window.renderTable = renderTable;
 
+  // 0. 용역수행실적 테이블 및 연동 요약표
+  function renderServiceTable() {
+    const year = document.getElementById('yearFilter').value;
+    const q = document.getElementById('searchInput').value.trim().toLowerCase();
+
+    const filtered = state.service.filter(item => {
+      if (year && String(item.year) !== year) return false;
+      if (q) {
+        const hay = `${item.seq} ${item.year} ${item.serviceName} ${item.client || ''} ${item.startDate || ''} ${item.endDate || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const list = applySortList(filtered, 'service', (item, key) => {
+      if (key === 'period') return `${item.startDate || ''}~${item.endDate || ''}`;
+      return item[key] ?? '';
+    }, ['seq', 'cost']);
+
+    const totalCount = list.length;
+    const totalCost = list.reduce((sum, item) => sum + (Number(item.cost) || 0), 0);
+    const scopeLabel = year ? `${year}년` : '전체 연도';
+
+    document.getElementById('serviceSummaryTable').innerHTML = `
+      <thead>
+        <tr>
+          <th>조회 구분</th>
+          <th>용역건수</th>
+          <th>용역비합계</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>${escapeHtml(scopeLabel)}</td>
+          <td style="color:var(--primary-light);">${formatNumber(totalCount)}건</td>
+          <td style="color:var(--done);">${formatNumber(totalCost)}원</td>
+        </tr>
+      </tbody>
+    `;
+
+    const table = document.getElementById('dataTable');
+    let html = `
+      <thead>
+        <tr>
+          ${renderSortTh('service', 'seq', '순번')}
+          ${renderSortTh('service', 'year', '연도')}
+          ${renderSortTh('service', 'serviceName', '용역명')}
+          ${renderSortTh('service', 'cost', '용역비')}
+          ${renderSortTh('service', 'client', '위탁자')}
+          ${renderSortTh('service', 'period', '용역기간')}
+          <th>수정</th>
+        </tr>
+      </thead>
+      <tbody>
+    `;
+
+    if (list.length === 0) {
+      html += `<tr><td colspan="7" style="padding:30px; color:#64748b;">조건에 맞는 용역수행실적이 없습니다.</td></tr>`;
+    } else {
+      list.forEach((item, idx) => {
+        const displaySeq = item.seq ?? (idx + 1);
+        html += `
+          <tr>
+            <td style="font-weight:700;">${escapeHtml(displaySeq)}</td>
+            <td>${escapeHtml(item.year)}</td>
+            <td style="text-align:left; font-weight:700;">${escapeHtml(item.serviceName)}</td>
+            <td style="text-align:right; font-weight:700;">${formatNumber(item.cost)}원</td>
+            <td>${escapeHtml(item.client || '-')}</td>
+            <td>
+              <div class="period-picker">
+                <input type="date" class="period-date-input" value="${escapeHtml(item.startDate || '')}" onchange="updateServicePeriod('${item.id}', 'startDate', this.value)" title="시작일 선택" />
+                <span class="period-sep">~</span>
+                <input type="date" class="period-date-input" value="${escapeHtml(item.endDate || '')}" onchange="updateServicePeriod('${item.id}', 'endDate', this.value)" title="종료일 선택" />
+              </div>
+            </td>
+            <td><button class="icon-btn" onclick="openEditModal('${item.id}')">✏️</button></td>
+          </tr>
+        `;
+      });
+    }
+    html += `</tbody>`;
+    table.innerHTML = html;
+  }
+
+  window.updateServicePeriod = async function(id, field, value) {
+    const item = state.service.find(x => x.id === id);
+    if (!item) return;
+    item[field] = value;
+    if (item.startDate && item.endDate && item.startDate > item.endDate) {
+      if (field === 'startDate') item.endDate = value;
+      else item.startDate = value;
+    }
+    renderServiceTable();
+    try {
+      if (!isOfflineMode && !id.startsWith('local_')) {
+        await updateDoc(doc(db, 'records_service', id), {
+          startDate: item.startDate || '',
+          endDate: item.endDate || '',
+          updatedAt: serverTimestamp()
+        });
+      }
+      showToast('용역기간이 변경되었습니다.');
+    } catch (e) {
+      console.error(e);
+      showToast('로컬 상태만 반영되었습니다.');
+    }
+  };
+
   // 1. 시계난연 테이블
   function renderSigyeTable() {
     const year = document.getElementById('yearFilter').value;
     const status = document.getElementById('sigyeStatusFilter').value;
     const q = document.getElementById('searchInput').value.trim().toLowerCase();
 
-    const list = state.sigye.filter(item => {
+    const filtered = state.sigye.filter(item => {
       if (year && item.year !== year) return false;
       if (status && item.status !== status) return false;
       if (q) {
@@ -1555,6 +1724,8 @@
       }
       return true;
     });
+
+    const list = applySortList(filtered, 'sigye', (item, key) => item[key] ?? '');
 
     const total = list.length;
     const doneCnt = list.filter(x => x.status === '완료').length;
@@ -1573,17 +1744,17 @@
     let html = `
       <thead>
         <tr>
-          <th class="sticky-col">차명</th>
-          <th>년도</th>
-          <th>제작사</th>
-          <th>시험항목</th>
-          <th>상태</th>
-          <th>반입일</th>
-          <th>인계팀</th>
-          <th>반출일</th>
-          <th>인수팀</th>
-          <th>완료일</th>
-          <th>진행사항(비고)</th>
+          ${renderSortTh('sigye', 'model', '차명', 'sticky-col')}
+          ${renderSortTh('sigye', 'year', '년도')}
+          ${renderSortTh('sigye', 'maker', '제작사')}
+          ${renderSortTh('sigye', 'item', '시험항목')}
+          ${renderSortTh('sigye', 'status', '상태')}
+          ${renderSortTh('sigye', 'inDate', '반입일')}
+          ${renderSortTh('sigye', 'inTeam', '인계팀')}
+          ${renderSortTh('sigye', 'outDate', '반출일')}
+          ${renderSortTh('sigye', 'outTeam', '인수팀')}
+          ${renderSortTh('sigye', 'doneDate', '완료일')}
+          ${renderSortTh('sigye', 'note', '진행사항(비고)')}
           <th>수정</th>
         </tr>
       </thead>
@@ -1630,7 +1801,7 @@
     const breakFilter = type === 'glass' ? document.getElementById('glassBreakFilter').value : '';
     const headFilter = type === 'glass' ? document.getElementById('glassHeadFilter').value : '';
 
-    const list = state[type].filter(item => {
+    const filtered = state[type].filter(item => {
       if (year && item.year !== year) return false;
       if (type === 'glass') {
         const steps = item.steps || [];
@@ -1645,6 +1816,20 @@
       }
       return true;
     });
+
+    const stepRank = { '●': 2, '부적합': 1, '○': 0 };
+    const list = applySortList(filtered, type, (item, key) => {
+      if (key === 'progress') {
+        const s = item.steps || [];
+        return s.filter(v => v === '●').length;
+      }
+      if (key.startsWith('step_')) {
+        const idx = parseInt(key.slice(5), 10);
+        const val = (item.steps || [])[idx] || '○';
+        return stepRank[val] ?? 0;
+      }
+      return item[key] ?? '';
+    }, ['progress', ...stepNames.map((_, i) => `step_${i}`)]);
 
     const total = list.length;
     const lastIdx = stepNames.length - 1;
@@ -1681,17 +1866,18 @@
     }
 
     const table = document.getElementById('dataTable');
+    const dateKey = type === 'glass' ? 'doneDate' : 'dynamicDate';
     const dateLabel = type === 'glass' ? '시험완료일' : '동하중예정일';
     let html = `
       <thead>
         <tr>
-          <th class="sticky-col">차명</th>
-          <th>년도</th>
-          <th>제작사</th>
-          <th>진행률</th>
-          ${stepNames.map(s => `<th>${escapeHtml(s)}</th>`).join('')}
-          <th>${dateLabel}</th>
-          <th>진행사항(비고)</th>
+          ${renderSortTh(type, 'model', '차명', 'sticky-col')}
+          ${renderSortTh(type, 'year', '년도')}
+          ${renderSortTh(type, 'maker', '제작사')}
+          ${renderSortTh(type, 'progress', '진행률')}
+          ${stepNames.map((s, idx) => renderSortTh(type, `step_${idx}`, s)).join('')}
+          ${renderSortTh(type, dateKey, dateLabel)}
+          ${renderSortTh(type, 'note', '진행사항(비고)')}
           <th>수정</th>
         </tr>
       </thead>
@@ -1743,6 +1929,22 @@
     renderScheduleTable();
   };
 
+  window.addScheduleDayColumn = function() {
+    const veh = state.schedule.find(v => v.id === selectedScheduleId);
+    if (!veh) return;
+    extraScheduleCols[veh.id] = (extraScheduleCols[veh.id] || 0) + 1;
+    renderScheduleTable();
+    showToast('시험일 열이 1칸 추가되었습니다. (+ 추가 버튼으로 항목 입력)');
+  };
+
+  window.trimEmptyScheduleColumns = function() {
+    const veh = state.schedule.find(v => v.id === selectedScheduleId);
+    if (!veh) return;
+    extraScheduleCols[veh.id] = 0;
+    renderScheduleTable();
+    showToast('불필요한 빈 시험일 열이 정리되었습니다.');
+  };
+
   function renderScheduleTable() {
     const yearFilter = document.getElementById('yearFilter').value;
     const statusFilter = document.getElementById('schedStatusFilter').value;
@@ -1769,6 +1971,7 @@
     ).join('');
 
     const currentVeh = filteredVehicles.find(v => v.id === selectedScheduleId) || filteredVehicles[0];
+    const extraCols = extraScheduleCols[currentVeh.id] || 0;
 
     let barHtml = `<span class="sched-vehicle-bar-label">🚗 차량 선택:</span>`;
     filteredVehicles.forEach(v => {
@@ -1787,6 +1990,8 @@
     barHtml += `
       <div class="sched-legend">
         <div class="sched-action-group">
+          <button type="button" class="btn-sched-sub" onclick="addScheduleDayColumn()">+ 시험일 열 추가</button>
+          ${extraCols > 0 ? `<button type="button" class="btn-sched-sub" onclick="trimEmptyScheduleColumns()">빈 열 정리</button>` : ''}
           <button type="button" class="btn-sched-sub" onclick="openSchedRowModal(-1)">+ 행(부품) 추가</button>
           <button type="button" class="btn-sched-del" onclick="deleteScheduleVehicle()">현재 차량 삭제</button>
         </div>
@@ -1815,7 +2020,31 @@
       <div class="stat-card"><div class="stat-label">시험 진행률</div><div class="stat-val" style="color:var(--done)">${progPct}%</div></div>
     `;
 
-    const headers = currentVeh.headers || Array.from({ length: 14 }, (_, i) => `시험일${i + 1}`);
+    const origHeaders = currentVeh.headers || Array.from({ length: 14 }, (_, i) => `시험일${i + 1}`);
+    const rows = currentVeh.rows || [];
+
+    // 각 행의 실제 시험항목 최대 개수를 계산하여 불필요한 빈 시험일 열 제거 (DB 미변경)
+    let maxUsedCols = 0;
+    rows.forEach(r => {
+      const cells = r.cells || [];
+      let count = 0;
+      let skip = 0;
+      const scanLen = Math.max(origHeaders.length, cells.length);
+      for (let i = 0; i < scanLen; i++) {
+        if (skip > 0) { skip--; continue; }
+        const c = cells[i];
+        if (c && c.text) {
+          const sp = Math.max(1, Math.min(c.colspan || 1, scanLen - i));
+          if (sp > 1) skip = sp - 1;
+          count++;
+        }
+      }
+      if (count > maxUsedCols) maxUsedCols = count;
+    });
+
+    const displayColCount = Math.max(1, maxUsedCols + extraCols);
+    const headers = Array.from({ length: displayColCount }, (_, i) => origHeaders[i] || `시험일${i + 1}`);
+
     const table = document.getElementById('dataTable');
     let html = `
       <thead>
@@ -1830,7 +2059,6 @@
       <tbody>
     `;
 
-    const rows = currentVeh.rows || [];
     let visibleRowCount = 0;
 
     rows.forEach((row, rIdx) => {
@@ -1849,35 +2077,45 @@
         <td style="font-weight:700; color:#475569;">${escapeHtml(row.partNo)}</td>
       `;
 
-      let skipCols = 0;
-      for (let cIdx = 0; cIdx < headers.length; cIdx++) {
-        if (skipCols > 0) {
-          skipCols--;
+      // DB 원본은 유지한 채, 유효한 시험항목만 추출하여 시험일1부터 1칸씩 빈틈없이 배치
+      const packedItems = [];
+      let skipOrig = 0;
+      const scanLen = Math.max(origHeaders.length, cells.length);
+      for (let i = 0; i < scanLen; i++) {
+        if (skipOrig > 0) {
+          skipOrig--;
           continue;
         }
-        const cell = cells[cIdx] || { colIdx: cIdx, colspan: 1, text: '', status: null };
-        const span = Math.max(1, Math.min(cell.colspan || 1, headers.length - cIdx));
-        if (span > 1) skipCols = span - 1;
+        const c = cells[i];
+        if (c && c.text) {
+          const origSpan = Math.max(1, Math.min(c.colspan || 1, scanLen - i));
+          if (origSpan > 1) skipOrig = origSpan - 1;
+          packedItems.push({ origColIdx: i, cell: c });
+        }
+      }
 
-        if (cell.text) {
+      for (let cIdx = 0; cIdx < displayColCount; cIdx++) {
+        const packed = packedItems[cIdx];
+        if (packed) {
+          const { origColIdx, cell } = packed;
           const isDone = cell.status === '●';
           const cls = isDone ? 'done' : 'undone';
           const dotChar = isDone ? '●' : '○';
           html += `
-            <td colspan="${span}">
+            <td>
               <div class="sched-cell-wrap">
-                <div class="sched-cell-test ${cls}" onclick="toggleScheduleCellStatus(${rIdx}, ${cIdx})" title="탭하여 완료/미완료 전환">
+                <div class="sched-cell-test ${cls}" onclick="toggleScheduleCellStatus(${rIdx}, ${origColIdx})" title="탭하여 완료/미완료 전환">
                   <span class="sched-dot">${dotChar}</span>
                   <span>${escapeHtml(cell.text)}</span>
                 </div>
-                <button type="button" class="sched-cell-edit-btn" onclick="openSchedCellModal(${rIdx}, ${cIdx})" title="항목 편집">✎</button>
+                <button type="button" class="sched-cell-edit-btn" onclick="openSchedCellModal(${rIdx}, ${origColIdx})" title="항목 편집">✎</button>
               </div>
             </td>
           `;
         } else {
           html += `
-            <td colspan="${span}">
-              <button type="button" class="sched-empty-cell" onclick="openSchedCellModal(${rIdx}, ${cIdx})" title="시험항목 추가">+ 추가</button>
+            <td>
+              <button type="button" class="sched-empty-cell" onclick="openSchedCellModal(${rIdx}, -1)" title="시험항목 추가">+ 추가</button>
             </td>
           `;
         }
@@ -1893,125 +2131,15 @@
     });
 
     if (visibleRowCount === 0) {
-      html += `<tr><td colspan="${headers.length + 4}" style="padding:28px; color:#64748b;">조건에 맞는 시험일정 항목이 없습니다.</td></tr>`;
+      html += `<tr><td colspan="${displayColCount + 4}" style="padding:28px; color:#64748b;">조건에 맞는 시험일정 항목이 없습니다.</td></tr>`;
     }
 
     html += `</tbody>`;
     table.innerHTML = html;
   }
-
-  // 5. 용역수행실적 테이블 & 상단 연동 요약표
-  function renderServiceTable() {
-    const year = document.getElementById('yearFilter').value;
-    const q = document.getElementById('searchInput').value.trim().toLowerCase();
-
-    const list = state.service
-      .filter(item => {
-        if (year && String(item.year) !== year) return false;
-        if (q) {
-          const hay = `${item.year} ${item.serviceName} ${item.client || ''} ${item.startDate} ${item.endDate}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => (Number(a.seq) || 9999) - (Number(b.seq) || 9999));
-
-    // 요약표 계산 (연도 필터 및 검색어와 실시간 연동)
-    const totalCount = list.length;
-    const totalCost = list.reduce((sum, item) => sum + (Number(item.cost) || 0), 0);
-    const yearLabel = year ? `${escapeHtml(year)}년` : '전체 연도';
-
-    const summaryTable = document.getElementById('serviceSummaryTable');
-    summaryTable.innerHTML = `
-      <thead>
-        <tr>
-          <th style="width:28%;">조회 구분</th>
-          <th style="width:32%;">용역건수</th>
-          <th style="width:40%;">용역비합계</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td style="color:#334155;">${yearLabel}</td>
-          <td style="color:var(--primary);">${formatNumber(totalCount)}건</td>
-          <td style="color:var(--done);">${formatNumber(totalCost)}원</td>
-        </tr>
-      </tbody>
-    `;
-
-    const table = document.getElementById('dataTable');
-    let html = `
-      <thead>
-        <tr>
-          <th style="width:70px;">순번</th>
-          <th style="width:90px;">연도</th>
-          <th style="min-width:240px;">용역명</th>
-          <th style="min-width:140px;">용역비</th>
-          <th style="min-width:130px;">위탁자</th>
-          <th style="min-width:300px;">용역기간 (시작일 ~ 종료일)</th>
-          <th style="width:70px;">수정</th>
-        </tr>
-      </thead>
-      <tbody>
-    `;
-
-    if (list.length === 0) {
-      html += `<tr><td colspan="7" style="padding:30px; color:#64748b;">조건에 맞는 용역수행실적 데이터가 없습니다. 상단 '+ 용역 등록' 버튼으로 추가해주세요.</td></tr>`;
-    } else {
-      list.forEach((item, idx) => {
-        const displaySeq = item.seq || (idx + 1);
-        html += `
-          <tr>
-            <td style="font-weight:700; color:#475569;">${escapeHtml(displaySeq)}</td>
-            <td style="font-weight:700;">${escapeHtml(item.year || '-')}</td>
-            <td style="text-align:left; font-weight:700; color:#0f172a; padding-left:14px;">${escapeHtml(item.serviceName || '')}</td>
-            <td style="text-align:right; font-weight:700; color:var(--primary); padding-right:14px;">${formatNumber(item.cost)}원</td>
-            <td style="font-weight:600; color:#334155;">${escapeHtml(item.client || '-')}</td>
-            <td>
-              <div class="period-picker">
-                <input type="date" class="period-date-input" value="${escapeHtml(item.startDate || '')}" onchange="updateServicePeriod('${item.id}', 'startDate', this.value)" title="시작일 선택" />
-                <span class="period-sep">~</span>
-                <input type="date" class="period-date-input" value="${escapeHtml(item.endDate || '')}" onchange="updateServicePeriod('${item.id}', 'endDate', this.value)" title="종료일 선택" />
-              </div>
-            </td>
-            <td><button type="button" class="icon-btn" onclick="openEditModal('${item.id}')" title="상세 수정/삭제">✏️</button></td>
-          </tr>
-        `;
-      });
-    }
-    html += `</tbody>`;
-    table.innerHTML = html;
-  }
-
-  window.updateServicePeriod = async function(id, field, value) {
-    const item = state.service.find(x => x.id === id);
-    if (!item) return;
-    item[field] = value;
-
-    // 시작일/종료일 역전 안내 보정
-    if (item.startDate && item.endDate && item.startDate > item.endDate) {
-      if (field === 'startDate') item.endDate = value;
-      else item.startDate = value;
-    }
-
-    renderTable();
-    try {
-      if (!isOfflineMode && !id.startsWith('local_')) {
-        await updateDoc(doc(db, 'records_service', id), {
-          startDate: item.startDate || '',
-          endDate: item.endDate || '',
-          updatedAt: serverTimestamp()
-        });
-      }
-      showToast('용역기간이 변경되었습니다.');
-    } catch (e) {
-      console.error(e);
-      showToast('로컬 일정이 반영되었습니다.');
-    }
-  };
 
   // =========================================================================
-  // 데이터 상태 토글 및 저장 액션 (시계난연 / 창유리 / 좌석안전띠 / 용역수행실적)
+  // 데이터 상태 토글 및 저장 액션 (시계난연 / 창유리 / 좌석안전띠)
   // =========================================================================
   window.updateSigyeStatus = async function(id, newStatus) {
     const item = state.sigye.find(x => x.id === id);
@@ -2023,7 +2151,7 @@
     renderTable();
     try {
       if (!isOfflineMode && !id.startsWith('local_')) {
-        await updateDoc(doc(db, 'perf_sigye', id), {
+        await updateDoc(doc(db, 'records_sigye', id), {
           status: item.status,
           doneDate: item.doneDate || '',
           updatedAt: serverTimestamp()
@@ -2196,7 +2324,7 @@
           const idx = state[currentTab].findIndex(x => x.id === id);
           if (idx >= 0) state[currentTab][idx] = { ...state[currentTab][idx], ...payload };
         } else {
-          state[currentTab].push({ id: 'local_' + Date.now(), ...payload });
+          state[currentTab].unshift({ id: 'local_' + Date.now(), ...payload });
         }
         syncYearFilterOptions();
         updateTabCounts();
@@ -2246,7 +2374,7 @@
   };
 
   // =========================================================================
-  // 시험일정표 편집 기능 (차량 추가/삭제, 행 추가/수정/삭제, 셀 상태/내용 편집)
+  // 시험일정표 편집 기능
   // =========================================================================
   async function persistScheduleVehicle(veh, silent = false) {
     const nowTs = Date.now();
@@ -2265,7 +2393,6 @@
     pendingScheduleSyncCount++;
     setSyncStatus(true, '저장 중...');
     try {
-      // 초기 시드 상태였다면 전체 차량 문서를 Firestore에 함께 생성하여 누락 방지
       if (isScheduleFromSeed) {
         const batch = writeBatch(db);
         state.schedule.forEach((v, i) => {
@@ -2489,8 +2616,8 @@
 
     closeSchedRowModal();
     renderScheduleTable();
-    await persistScheduleVehicle(veh);
-    showToast('행 정보가 저장되었습니다.');
+    const ok = await persistScheduleVehicle(veh);
+    if (ok) showToast('행 정보가 저장되었습니다.');
   };
 
   window.deleteScheduleRow = async function() {
@@ -2503,29 +2630,32 @@
     veh.rows.splice(rIdx, 1);
     closeSchedRowModal();
     renderScheduleTable();
-    await persistScheduleVehicle(veh);
-    showToast('행이 삭제되었습니다.');
+    const ok2 = await persistScheduleVehicle(veh);
+    if (ok2) showToast('행이 삭제되었습니다.');
   };
 
   window.openSchedCellModal = function(rIdx, cIdx) {
     const veh = state.schedule.find(v => v.id === selectedScheduleId);
     if (!veh || !veh.rows[rIdx]) return;
     const row = veh.rows[rIdx];
-    const headers = veh.headers || [];
-    const cell = row.cells[cIdx] || { colIdx: cIdx, colspan: 1, text: '', status: '○' };
+    const headers = veh.headers || Array.from({ length: 14 }, (_, i) => `시험일${i + 1}`);
+    const isExisting = cIdx >= 0 && row.cells[cIdx] && row.cells[cIdx].text;
+    const firstEmptyIdx = row.cells.findIndex(c => !c || !c.text);
+    const targetIdx = isExisting ? cIdx : (firstEmptyIdx >= 0 ? firstEmptyIdx : 0);
+    const cell = isExisting ? row.cells[cIdx] : { colIdx: targetIdx, colspan: 1, text: '', status: '○' };
 
     document.getElementById('sc_rowIdx').value = rIdx;
-    document.getElementById('sc_cellIdx').value = cIdx;
-    document.getElementById('schedCellModalTitle').textContent = cell.text ? '시험항목 수정' : '시험항목 추가';
+    document.getElementById('sc_cellIdx').value = targetIdx;
+    document.getElementById('schedCellModalTitle').textContent = isExisting ? '시험항목 수정' : '시험항목 추가';
     document.getElementById('sc_rowInfo').value = `${row.pos} | ${row.part} (부품번호 ${row.partNo})`;
     document.getElementById('sc_text').value = cell.text || '';
 
     const startSel = document.getElementById('sc_startCol');
-    startSel.innerHTML = headers.map((h, i) => `<option value="${i}" ${i === cIdx ? 'selected' : ''}>${escapeHtml(h)}</option>`).join('');
+    startSel.innerHTML = headers.map((h, i) => `<option value="${i}" ${i === targetIdx ? 'selected' : ''}>${escapeHtml(h)}</option>`).join('');
     document.getElementById('sc_colspan').value = cell.colspan || 1;
     document.getElementById('sc_colspan').max = headers.length;
     document.getElementById('sc_status').value = cell.status === '●' ? '●' : '○';
-    document.getElementById('sc_clearBtn').style.display = cell.text ? 'inline-block' : 'none';
+    document.getElementById('sc_clearBtn').style.display = isExisting ? 'inline-block' : 'none';
 
     document.getElementById('schedCellModal').classList.add('open');
   };
@@ -2542,18 +2672,23 @@
     if (!veh || !veh.rows[rIdx]) return;
 
     const row = veh.rows[rIdx];
-    const maxCols = (veh.headers || []).length;
+    const maxCols = (veh.headers || []).length || 14;
     const newStart = parseInt(document.getElementById('sc_startCol').value, 10);
     const text = document.getElementById('sc_text').value.trim();
     const span = Math.max(1, Math.min(parseInt(document.getElementById('sc_colspan').value, 10) || 1, maxCols - newStart));
     const status = document.getElementById('sc_status').value;
 
-    row.cells[oldIdx] = { colIdx: oldIdx, colspan: 1, text: '', status: null };
+    if (oldIdx >= 0 && row.cells[oldIdx]) {
+      row.cells[oldIdx] = { colIdx: oldIdx, colspan: 1, text: '', status: null };
+    }
     if (text) {
       for (let k = 0; k < span; k++) {
         row.cells[newStart + k] = { colIdx: newStart + k, colspan: 1, text: '', status: null };
       }
       row.cells[newStart] = { colIdx: newStart, colspan: span, text, status };
+      if ((extraScheduleCols[veh.id] || 0) > 0) {
+        extraScheduleCols[veh.id] = Math.max(0, extraScheduleCols[veh.id] - 1);
+      }
     }
 
     closeSchedCellModal();
@@ -2566,26 +2701,13 @@
     const veh = state.schedule.find(v => v.id === selectedScheduleId);
     const rIdx = parseInt(document.getElementById('sc_rowIdx').value, 10);
     const cIdx = parseInt(document.getElementById('sc_cellIdx').value, 10);
-    if (!veh || !veh.rows[rIdx]) return;
+    if (!veh || !veh.rows[rIdx] || cIdx < 0) return;
 
     veh.rows[rIdx].cells[cIdx] = { colIdx: cIdx, colspan: 1, text: '', status: null };
     closeSchedCellModal();
     renderScheduleTable();
     const ok = await persistScheduleVehicle(veh);
     if (ok) showToast('시험항목이 비워졌습니다.');
-  };
-
-  window.clearScheduleCell = async function() {
-    const veh = state.schedule.find(v => v.id === selectedScheduleId);
-    const rIdx = parseInt(document.getElementById('sc_rowIdx').value, 10);
-    const cIdx = parseInt(document.getElementById('sc_cellIdx').value, 10);
-    if (!veh || !veh.rows[rIdx]) return;
-
-    veh.rows[rIdx].cells[cIdx] = { colIdx: cIdx, colspan: 1, text: '', status: null };
-    closeSchedCellModal();
-    renderScheduleTable();
-    await persistScheduleVehicle(veh);
-    showToast('시험항목이 비워졌습니다.');
   };
 
   // =========================================================================
