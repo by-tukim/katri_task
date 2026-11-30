@@ -496,17 +496,6 @@
       cursor: pointer; font-size: 12px; padding: 3px 5px; color: #475569;
     }
     .sched-row-btn:hover { background: #e2e8f0; color: #1e3a8a; }
-    .sched-drag-handle {
-      cursor: grab; color: #94a3b8; font-size: 12px; padding: 2px 3px;
-      user-select: none; touch-action: none; flex-shrink: 0; line-height: 1;
-    }
-    .sched-drag-handle:active { cursor: grabbing; color: #1e3a8a; }
-    .sched-cell-wrap.dragging { opacity: 0.45; }
-    td.sched-drop-target {
-      background: #dbeafe !important;
-      outline: 2px dashed #2563eb;
-      outline-offset: -3px;
-    }
   </style>
 </head>
 <body>
@@ -2115,16 +2104,8 @@
           const cls = isDone ? 'done' : 'undone';
           const dotChar = isDone ? '●' : '○';
           html += `
-            <td data-ridx="${rIdx}" data-cidx="${cIdx}"
-                ondragover="handleSchedDragOver(event)"
-                ondragleave="handleSchedDragLeave(event)"
-                ondrop="handleSchedDrop(event, ${rIdx}, ${cIdx})">
-              <div class="sched-cell-wrap" draggable="true"
-                   ondragstart="handleSchedDragStart(event, ${rIdx}, ${origIdx}, ${cIdx})"
-                   ondragend="handleSchedDragEnd(event)">
-                <span class="sched-drag-handle"
-                      ontouchstart="handleSchedTouchStart(event, ${rIdx}, ${origIdx}, ${cIdx})"
-                      title="드래그하여 위치 이동">⋮⋮</span>
+            <td>
+              <div class="sched-cell-wrap">
                 <div class="sched-cell-test ${cls}" onclick="toggleScheduleCellStatus(${rIdx}, ${origIdx})" title="탭하여 완료/미완료 전환">
                   <span class="sched-dot">${dotChar}</span>
                   <span>${escapeHtml(cell.text)}</span>
@@ -2135,10 +2116,7 @@
           `;
         } else {
           html += `
-            <td data-ridx="${rIdx}" data-cidx="${cIdx}"
-                ondragover="handleSchedDragOver(event)"
-                ondragleave="handleSchedDragLeave(event)"
-                ondrop="handleSchedDrop(event, ${rIdx}, ${cIdx})">
+            <td>
               <button type="button" class="sched-empty-cell" onclick="openSchedCellModal(${rIdx}, -1, ${cIdx})" title="시험항목 추가">+ 추가</button>
             </td>
           `;
@@ -2778,181 +2756,6 @@
     renderScheduleTable();
     const ok = await persistScheduleVehicle(veh);
     if (ok) showToast('시험항목이 비워졌습니다.');
-  };
-
-  // =========================================================================
-  // 시험일정표 드래그 앤 드롭 (마우스 & 모바일 터치 지원, DB 구조 불변)
-  // =========================================================================
-  let schedDragPayload = null;
-  let schedTouchGhost = null;
-  let schedTouchHoverTd = null;
-
-  async function moveScheduleItemByDrop(fromRIdx, fromOrigIdx, fromVisualCol, toRIdx, toVisualCol) {
-    const veh = state.schedule.find(v => v.id === selectedScheduleId);
-    if (!veh || !veh.rows[fromRIdx] || !veh.rows[toRIdx]) return;
-    if (fromRIdx === toRIdx && fromVisualCol === toVisualCol) return;
-
-    if (fromRIdx === toRIdx) {
-      const slotMap = getRowVisualSlots(veh.id, fromRIdx, veh.rows[fromRIdx]);
-      const occupant = slotMap[toVisualCol];
-      if (occupant && occupant.origIdx !== fromOrigIdx) {
-        // 같은 행에서 이미 항목이 있는 칸에 놓으면 서로 위치 교환
-        saveVisualSlotOverride(veh.id, fromRIdx, occupant.origIdx, fromVisualCol);
-      }
-      saveVisualSlotOverride(veh.id, fromRIdx, fromOrigIdx, toVisualCol);
-      renderScheduleTable();
-      showToast(`시험일${toVisualCol + 1} 위치로 이동했습니다.`);
-    } else {
-      // 다른 행으로 드래그 시 해당 행의 지정된 시험일 위치로 이동
-      const srcRow = veh.rows[fromRIdx];
-      const dstRow = veh.rows[toRIdx];
-      const movingCell = srcRow.cells[fromOrigIdx];
-      if (!movingCell || !movingCell.text) return;
-
-      const dstSlots = getRowVisualSlots(veh.id, toRIdx, dstRow);
-      const occupant = dstSlots[toVisualCol];
-      if (occupant) {
-        Object.entries(dstSlots)
-          .sort((a, b) => Number(b[0]) - Number(a[0]))
-          .forEach(([colStr, info]) => {
-            const colNum = Number(colStr);
-            if (colNum >= toVisualCol) {
-              saveVisualSlotOverride(veh.id, toRIdx, info.origIdx, colNum + 1);
-            }
-          });
-      }
-
-      if (!dstRow.cells) dstRow.cells = [];
-      let freeOrigIdx = dstRow.cells.findIndex(c => !c || !c.text);
-      if (freeOrigIdx < 0) freeOrigIdx = dstRow.cells.length;
-      dstRow.cells[freeOrigIdx] = {
-        colIdx: freeOrigIdx,
-        colspan: 1,
-        text: movingCell.text,
-        status: movingCell.status
-      };
-      saveVisualSlotOverride(veh.id, toRIdx, freeOrigIdx, toVisualCol);
-
-      srcRow.cells[fromOrigIdx] = { colIdx: fromOrigIdx, colspan: 1, text: '', status: null };
-      saveVisualSlotOverride(veh.id, fromRIdx, fromOrigIdx, null);
-
-      renderScheduleTable();
-      await persistScheduleVehicle(veh);
-      showToast(`'${dstRow.pos} ${dstRow.part}'의 시험일${toVisualCol + 1}로 이동했습니다.`);
-    }
-  }
-
-  window.handleSchedDragStart = function(e, rIdx, origIdx, visualCol) {
-    schedDragPayload = { rIdx, origIdx, visualCol };
-    const wrap = e.currentTarget;
-    if (wrap) wrap.classList.add('dragging');
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', `${rIdx},${origIdx},${visualCol}`);
-    }
-  };
-
-  window.handleSchedDragOver = function(e) {
-    if (!schedDragPayload) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    e.currentTarget.classList.add('sched-drop-target');
-  };
-
-  window.handleSchedDragLeave = function(e) {
-    e.currentTarget.classList.remove('sched-drop-target');
-  };
-
-  window.handleSchedDrop = async function(e, toRIdx, toVisualCol) {
-    e.preventDefault();
-    e.currentTarget.classList.remove('sched-drop-target');
-    if (!schedDragPayload) return;
-    const { rIdx, origIdx, visualCol } = schedDragPayload;
-    schedDragPayload = null;
-    await moveScheduleItemByDrop(rIdx, origIdx, visualCol, toRIdx, toVisualCol);
-  };
-
-  window.handleSchedDragEnd = function(e) {
-    if (e.currentTarget) e.currentTarget.classList.remove('dragging');
-    document.querySelectorAll('td.sched-drop-target').forEach(td => td.classList.remove('sched-drop-target'));
-    schedDragPayload = null;
-  };
-
-  window.handleSchedTouchStart = function(e, rIdx, origIdx, visualCol) {
-    if (e.touches.length !== 1) return;
-    e.stopPropagation();
-    const touch = e.touches[0];
-    const wrap = e.currentTarget.closest('.sched-cell-wrap');
-    if (!wrap) return;
-
-    schedDragPayload = { rIdx, origIdx, visualCol };
-    wrap.classList.add('dragging');
-
-    const rect = wrap.getBoundingClientRect();
-    schedTouchGhost = wrap.cloneNode(true);
-    Object.assign(schedTouchGhost.style, {
-      position: 'fixed',
-      left: `${rect.left}px`,
-      top: `${rect.top}px`,
-      width: `${rect.width}px`,
-      opacity: '0.88',
-      pointerEvents: 'none',
-      zIndex: '2000',
-      boxShadow: '0 8px 20px rgba(15,23,42,0.25)',
-      background: '#fff',
-      borderRadius: '8px'
-    });
-    document.body.appendChild(schedTouchGhost);
-
-    const offsetX = touch.clientX - rect.left;
-    const offsetY = touch.clientY - rect.top;
-
-    const onTouchMove = (ev) => {
-      if (!schedTouchGhost || ev.touches.length !== 1) return;
-      if (ev.cancelable) ev.preventDefault();
-      const t = ev.touches[0];
-      schedTouchGhost.style.left = `${t.clientX - offsetX}px`;
-      schedTouchGhost.style.top = `${t.clientY - offsetY}px`;
-
-      const elUnder = document.elementFromPoint(t.clientX, t.clientY);
-      const td = elUnder ? elUnder.closest('td[data-ridx][data-cidx]') : null;
-      if (schedTouchHoverTd && schedTouchHoverTd !== td) {
-        schedTouchHoverTd.classList.remove('sched-drop-target');
-      }
-      schedTouchHoverTd = td;
-      if (td) td.classList.add('sched-drop-target');
-    };
-
-    const onTouchEnd = async () => {
-      document.removeEventListener('touchmove', onTouchMove);
-      document.removeEventListener('touchend', onTouchEnd);
-      document.removeEventListener('touchcancel', onTouchEnd);
-
-      wrap.classList.remove('dragging');
-      if (schedTouchGhost) {
-        schedTouchGhost.remove();
-        schedTouchGhost = null;
-      }
-      const targetTd = schedTouchHoverTd;
-      if (targetTd) {
-        targetTd.classList.remove('sched-drop-target');
-        schedTouchHoverTd = null;
-      }
-
-      if (schedDragPayload && targetTd) {
-        const toRIdx = parseInt(targetTd.dataset.ridx, 10);
-        const toVisualCol = parseInt(targetTd.dataset.cidx, 10);
-        const { rIdx: fR, origIdx: fO, visualCol: fV } = schedDragPayload;
-        schedDragPayload = null;
-        await moveScheduleItemByDrop(fR, fO, fV, toRIdx, toVisualCol);
-      } else {
-        schedDragPayload = null;
-      }
-    };
-
-    document.addEventListener('touchmove', onTouchMove, { passive: false });
-    document.addEventListener('touchend', onTouchEnd);
-    document.addEventListener('touchcancel', onTouchEnd);
   };
 
   // =========================================================================
